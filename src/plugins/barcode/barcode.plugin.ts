@@ -1,21 +1,22 @@
 import {
     EventBus,
     LanguageCode,
-    OrderStateTransitionEvent,
+    Logger,
     PluginCommonModule,
     ProductVariant,
     ProductVariantEvent,
-    ProductVariantService,
+    RequestContext,
     TransactionalConnection,
     Type,
     VendurePlugin,
 } from '@vendure/core';
+import { randomInt } from 'crypto';
 
 import { adminApiExtensions } from './api/api-extensions';
-import { BARCODE_PLUGIN_OPTIONS } from './constants';
+import { BARCODE_PLUGIN_OPTIONS, loggerCtx } from './constants';
 import { BarcodeService } from './services/barcode.service';
 import { PluginInitOptions } from './types';
-import { NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
+import { OnApplicationBootstrap } from '@nestjs/common';
 import { filter } from 'rxjs/operators';
 import { In } from 'typeorm';
 import { BarcodeResolver, ProductVariantStockResolver } from './api/barcode.resolver';
@@ -82,7 +83,6 @@ export class BarcodePlugin implements OnApplicationBootstrap {
     constructor(
         private eventBus: EventBus,
         private connection: TransactionalConnection,
-        private productVariantService: ProductVariantService,
     ) {}
 
     static init(options: PluginInitOptions): Type<BarcodePlugin> {
@@ -91,59 +91,58 @@ export class BarcodePlugin implements OnApplicationBootstrap {
     }
 
     async onApplicationBootstrap() {
+        // Auto-assign a unique serial code to every newly created variant.
         this.eventBus
             .ofType(ProductVariantEvent)
             .pipe(filter(event => event.type === 'created'))
             .subscribe(async event => {
-                const variantRepo = this.connection.getRepository(event.ctx, ProductVariant);
-                const variants = await variantRepo.find({
-                    where: { id: In(event.entity.map(v => v.id)) },
-                });
+                try {
+                    const variantRepo = this.connection.getRepository(event.ctx, ProductVariant);
+                    const variants = await variantRepo.find({
+                        where: { id: In(event.entity.map(v => v.id)) },
+                    });
 
-                if (!variants.length) throw new NotFoundException('No product variant found');
-
-                for (const variant of variants) {
-                    if (variant.customFields.barcodeConfiguration?.serialCode) continue;
-
-                    const random = Math.floor(1000000000 + Math.random() * 9000000000);
-                    const finalizedCode = `Subha${random}`;
-
-                    variant.customFields.barcodeConfiguration = {
-                        serialCode: finalizedCode,
-                        label: `${variant.translations[0].name} barcode`,
-                    };
-                }
-
-                await variantRepo.save(variants);
-            });
-
-        this.eventBus
-            .ofType(OrderStateTransitionEvent)
-            .pipe(filter(event => event.toState === 'PaymentSettled'))
-            .subscribe(async event => {
-                for (const line of event.order.lines) {
-                    const serialCodes: string[] = (line as any).customFields?.serialCodes ?? [];
-                    if (serialCodes.length > 0) {
-                        const productVariant = line.productVariant;
-                        const currentConfig = productVariant.customFields?.barcodeConfiguration;
-                        if (currentConfig && currentConfig.serialCode) {
-                            const isSold = serialCodes.includes(currentConfig.serialCode);
-                            if (isSold) {
-                                await this.productVariantService.update(event.ctx, [
-                                    {
-                                        id: productVariant.id,
-                                        customFields: {
-                                            barcodeConfiguration: {
-                                                serialCode: currentConfig.serialCode,
-                                                label: currentConfig.label,
-                                            },
-                                        },
-                                    },
-                                ]);
-                            }
-                        }
+                    if (!variants.length) {
+                        Logger.warn('No product variant found for created event', loggerCtx);
+                        return;
                     }
+
+                    for (const variant of variants) {
+                        if (variant.customFields.barcodeConfiguration?.serialCode) continue;
+
+                        const serialCode = await this.generateUniqueSerialCode(event.ctx);
+                        variant.customFields.barcodeConfiguration = {
+                            serialCode,
+                            label: `${variant.translations?.[0]?.name ?? variant.sku} barcode`,
+                        };
+                    }
+
+                    await variantRepo.save(variants);
+                } catch (err) {
+                    // Never throw inside an event subscriber: it would surface as an
+                    // unhandled rejection and could take the process down.
+                    Logger.error(
+                        `Failed to assign serial code: ${err instanceof Error ? err.message : err}`,
+                        loggerCtx,
+                    );
                 }
             });
+        // NOTE: a previous PaymentSettled subscriber re-saved the variant's own barcode
+        // configuration with identical values (a no-op). Stock is now deducted by Vendure
+        // core (allocation on order placement, sale on fulfillment), so it was removed.
+    }
+
+    /** Cryptographically random, collision-checked serial code (`Subha` + 10 digits). */
+    private async generateUniqueSerialCode(ctx: RequestContext): Promise<string> {
+        for (let attempt = 0; attempt < 10; attempt++) {
+            const code = `Subha${randomInt(1_000_000_000, 10_000_000_000)}`;
+            const exists = await this.connection
+                .getRepository(ctx, ProductVariant)
+                .createQueryBuilder('variant')
+                .where(`(\"variant\".\"customFieldsBarcodeconfiguration\"->>'serialCode') = :code`, { code })
+                .getCount();
+            if (!exists) return code;
+        }
+        throw new Error('Could not generate a unique serial code after 10 attempts');
     }
 }

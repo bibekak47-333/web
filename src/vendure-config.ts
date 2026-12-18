@@ -18,6 +18,11 @@ import { DashboardPlugin } from '@vendure/dashboard/plugin';
 import { BrandingPlugin } from './plugins/branding/branding.plugin';
 import { BarcodePlugin } from './plugins/barcode/barcode.plugin';
 import { CustomerPlugin } from './plugins/customer/customer.plugin';
+import { PurchasingPlugin } from './plugins/purchasing/purchasing.plugin';
+import { SalesPlugin } from './plugins/sales/sales.plugin';
+import { NcmPlugin } from './plugins/ncm/ncm.plugin';
+import { NotificationsPlugin } from './plugins/notifications/notifications.plugin';
+import { ReportsPlugin } from './plugins/reports/reports.plugin';
 import { configureBlobStorage } from './plugins/strategy/blob-storage.strategy';
 
 const IS_DEV = process.env.APP_ENV === 'dev';
@@ -74,7 +79,9 @@ export const config: VendureConfig = {
         password: process.env.DB_PASSWORD,
     },
     paymentOptions: {
-        paymentMethodHandlers: [dummyPaymentHandler],
+        // Real payment methods (cash, bank transfer, eSewa, Khalti, Fonepay, COD) are
+        // registered by SalesPlugin. The dummy handler is for local development only.
+        paymentMethodHandlers: IS_DEV ? [dummyPaymentHandler] : [],
     },
     schedulerOptions: {
         tasks: [cleanSessionsTask],
@@ -139,5 +146,11 @@ export const config: VendureConfig = {
         BrandingPlugin,
         BarcodePlugin,
         CustomerPlugin,
+        // Business modules (see README "Business modules")
+        PurchasingPlugin, // suppliers, local bills, India imports, goods received
+        SalesPlugin, // sales channels + Nepal payment methods
+        NcmPlugin, // delivery via Nepal Can Move
+        NotificationsPlugin, // SMS / WhatsApp customer + owner alerts
+        ReportsPlugin, // reports + owner dashboard (depends on the plugins above)
     ],
 };

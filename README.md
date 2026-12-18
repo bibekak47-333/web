@@ -222,3 +222,8 @@ The `entrypoint.sh` migration step is currently commented out. Run `bun run migr
 ### Port conflicts with `docker compose`
 
 The compose file intentionally remaps default ports (e.g. Postgres → `6543`, Redis → `6479`, Typesense → `8208`). Either keep your `.env` aligned with those host ports, or change the `ports:` mappings in `docker-compose.yml`.
+
+
+## Business modules
+
+Purchasing, sales channels, Nepal payment methods, NCM delivery, notifications and owner reports are documented in [docs/business-modules.md](docs/business-modules.md).
